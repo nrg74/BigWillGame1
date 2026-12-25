@@ -1,0 +1,322 @@
+<!doctype html>
+<html>
+<head>
+<meta charset="utf-8">
+<style>
+:root { color-scheme: dark; }
+* { box-sizing: border-box; }
+html, body {
+  margin: 0; padding: 0; background: transparent;
+  color: #f1f5f9; font-family: Inter, "Segoe UI", Arial, sans-serif;
+}
+.layout { width: 100%; max-width: 720px; margin: 0 auto; padding: 5px 4px 16px; }
+h2 { margin: 10px 0 8px; font-size: 1rem; letter-spacing: .03em; }
+.pieces { display:grid; grid-template-columns:repeat(3,minmax(0,1fr));
+  gap:12px; margin:8px auto 14px; }
+.piece-card {
+  min-height:112px; display:flex; flex-direction:column; align-items:center;
+  justify-content:center; gap:9px; padding:9px; border-radius:16px;
+  border:1px solid #2b3c58; background:linear-gradient(145deg,#131f34,#0e1728);
+  color:#e2e8f0; cursor:grab; user-select:none;
+  box-shadow:0 8px 22px #02061755; transition:transform .12s,border-color .12s;
+}
+.piece-card:hover { border-color:#38bdf8; transform:translateY(-2px); }
+.piece-card.selected { border:2px solid #38bdf8; box-shadow:0 0 18px #0ea5e955; }
+.piece-card.used { opacity:.38; cursor:default; }
+.piece-name { font-size:.7rem; letter-spacing:.13em; color:#94a3b8; font-weight:800; }
+.piece-shape { display:grid; gap:3px; }
+.mini-block { width:20px; height:20px; border-radius:5px;
+  box-shadow:inset 0 2px 0 #ffffff66,0 2px 4px #0005; }
+.mini-empty { width:20px; height:20px; }
+.help { text-align:center; color:#94a3b8; font-size:.82rem; margin:3px 0 14px; }
+.board-shell {
+  width:min(100%,590px); margin:0 auto; padding:9px; border-radius:21px;
+  border:1px solid #2c3c58; background:linear-gradient(145deg,#121c30,#0d1729);
+  box-shadow:0 18px 50px #02061788;
+}
+.board { display:grid; grid-template-columns:repeat(8,minmax(0,1fr)); gap:5px; }
+.cell {
+  appearance:none; border:1px solid #25344c; border-radius:9px;
+  position:relative; display:flex; align-items:center; justify-content:center;
+  width:100%; aspect-ratio:1; padding:0; background:#1a263b; color:#dbeafe;
+  cursor:pointer; touch-action:manipulation; transition:transform .12s,
+  border-color .12s,filter .12s; overflow:visible;
+}
+.cell:hover { transform:scale(1.045); border-color:#7dd3fc; filter:brightness(1.12); z-index:2; }
+.cell.empty::after { content:""; width:7px; height:7px; border-radius:50%; background:#263650; }
+.cell.zone { outline:1px dashed #a3e635; outline-offset:-3px; }
+.cell.preview-good::after,
+.cell.preview-bad::after {
+  content:""; position:absolute; z-index:4; inset:2px; border-radius:7px;
+  pointer-events:none; opacity:.58; border:2px solid #e0f2fe;
+}
+.cell.preview-good::after { background:var(--preview-color); }
+.cell.preview-bad::after { background:#ef4444; border-color:#fecaca; }
+.block {
+  position:absolute; inset:1px; border-radius:8px; background:var(--block);
+  border:1px solid #ffffff38;
+  box-shadow:inset 0 2px 0 #ffffff55,inset 0 -4px 0 #07101b44,0 3px 7px #02061766;
+  animation:place .16s ease-out;
+}
+@keyframes place {
+  from { transform:scale(.76); filter:brightness(1.5); }
+  to { transform:scale(1); filter:brightness(1); }
+}
+.gem {
+  position:absolute; right:2px; top:-4px; z-index:3; color:#fde047;
+  font-size:clamp(.65rem,2vw,.9rem); line-height:1;
+  text-shadow:0 1px 5px #facc15;
+}
+.break-fragment {
+  position:absolute; inset:1px; z-index:4; border-radius:8px;
+  background:var(--block); box-shadow:inset 0 2px 0 #ffffff66;
+  animation:shatter .48s ease-out forwards; pointer-events:none;
+}
+@keyframes shatter {
+  0% { opacity:1; transform:scale(1) rotate(0); }
+  30% { opacity:1; transform:scale(1.08) rotate(-3deg); }
+  100% { opacity:0; transform:scale(.16) rotate(18deg); }
+}
+.spark {
+  position:absolute; z-index:5; width:7px; height:7px; border-radius:50%;
+  background:#e0f2fe; pointer-events:none; animation:spark .48s ease-out forwards;
+}
+.spark.a { left:18%; top:20%; --dx:-15px; --dy:-16px; }
+.spark.b { right:15%; top:25%; --dx:17px; --dy:-14px; background:#facc15; }
+.spark.c { left:55%; bottom:12%; --dx:8px; --dy:18px; background:#f472b6; }
+@keyframes spark {
+  0% { opacity:1; transform:translate(0,0) scale(1); }
+  100% { opacity:0; transform:translate(var(--dx),var(--dy)) scale(.1); }
+}
+</style>
+</head>
+<body>
+<div class="layout">
+  <h2>Your pieces</h2>
+  <div id="pieces" class="pieces"></div>
+  <div class="help">Click a piece, then click a square — or drag a piece onto the board.</div>
+  <div class="board-shell"><div id="board" class="board"></div></div>
+</div>
+<script>
+(() => {
+  const rootPieces = document.getElementById("pieces");
+  const rootBoard = document.getElementById("board");
+  let renderArgs = {};
+  let previewCells = [];
+  let draggingPiece = null;
+  let suppressCardClick = false;
+
+  function clearPreview() {
+    for (const cell of previewCells) {
+      cell.classList.remove("preview-good", "preview-bad");
+      cell.style.removeProperty("--preview-color");
+    }
+    previewCells = [];
+  }
+
+  rootBoard.addEventListener("pointerleave", () => {
+    if (draggingPiece === null) clearPreview();
+  });
+
+  function showPreview(row, col, pieceIndex) {
+    clearPreview();
+    const pieces = renderArgs.pieces || [];
+    const piece = pieces[pieceIndex];
+    if (!piece) return;
+
+    const board = renderArgs.board || [];
+    const shape = piece.shape || [];
+    const valid = shape.every(([dx, dy]) => {
+      const r = row + dy;
+      const c = col + dx;
+      return r >= 0 && r < 8 && c >= 0 && c < 8 &&
+             board[r] && board[r][c] === null;
+    });
+
+    for (const [dx, dy] of shape) {
+      const r = row + dy;
+      const c = col + dx;
+      if (r < 0 || r >= 8 || c < 0 || c >= 8) continue;
+      const cell = rootBoard.querySelector(
+        '[data-row="' + r + '"][data-col="' + c + '"]'
+      );
+      if (!cell) continue;
+      cell.classList.add(valid ? "preview-good" : "preview-bad");
+      cell.style.setProperty("--preview-color", piece.color);
+      previewCells.push(cell);
+    }
+  }
+
+  function send(action) {
+    action.id = Date.now().toString(36) + Math.random().toString(36).slice(2);
+    window.parent.postMessage({
+      isStreamlitMessage: true,
+      type: "streamlit:setComponentValue",
+      value: action
+    }, "*");
+  }
+
+  function makePiece(piece, index, selected) {
+    const card = document.createElement("div");
+    card.className = "piece-card" + (selected === index ? " selected" : "");
+    card.draggable = true;
+    card.addEventListener("click", () => {
+      if (suppressCardClick) {
+        suppressCardClick = false;
+        return;
+      }
+      send({action:"select", piece:index});
+    });
+    card.addEventListener("dragstart", event => {
+      draggingPiece = index;
+      suppressCardClick = true;
+      event.dataTransfer.setData("text/plain", String(index));
+      event.dataTransfer.effectAllowed = "move";
+    });
+    card.addEventListener("dragend", () => {
+      draggingPiece = null;
+      clearPreview();
+      window.setTimeout(() => { suppressCardClick = false; }, 250);
+    });
+
+    const name = document.createElement("div");
+    name.className = "piece-name";
+    name.textContent = "PIECE " + (index + 1);
+    card.appendChild(name);
+
+    const shape = piece.shape;
+    const width = Math.max(...shape.map(cell => cell[0])) + 1;
+    const height = Math.max(...shape.map(cell => cell[1])) + 1;
+    const filled = new Set(shape.map(cell => cell[0] + "," + cell[1]));
+    const grid = document.createElement("div");
+    grid.className = "piece-shape";
+    grid.style.gridTemplateColumns = "repeat(" + width + ",20px)";
+
+    for (let y = 0; y < height; y++) {
+      for (let x = 0; x < width; x++) {
+        const tile = document.createElement("span");
+        if (filled.has(x + "," + y)) {
+          tile.className = "mini-block";
+          tile.style.background = piece.color;
+        } else {
+          tile.className = "mini-empty";
+        }
+        grid.appendChild(tile);
+      }
+    }
+    card.appendChild(grid);
+    return card;
+  }
+
+  function render(args) {
+    renderArgs = args || {};
+    rootPieces.innerHTML = "";
+    rootBoard.innerHTML = "";
+    previewCells = [];
+    draggingPiece = null;
+
+    const pieces = renderArgs.pieces || [];
+    pieces.forEach((piece, index) => {
+      if (piece) {
+        rootPieces.appendChild(makePiece(piece, index, renderArgs.selected));
+      } else {
+        const used = document.createElement("div");
+        used.className = "piece-card used";
+        used.innerHTML = '<div class="piece-name">USED</div>';
+        rootPieces.appendChild(used);
+      }
+    });
+
+    const board = renderArgs.board || [];
+    const gems = new Set((renderArgs.gems || []).map(cell => cell[0] + "," + cell[1]));
+    const zones = new Set((renderArgs.zone_cells || []).map(cell => cell[0] + "," + cell[1]));
+    const breakMap = new Map((renderArgs.break_fx || []).map(cell => [
+      cell.r + "," + cell.c, cell
+    ]));
+
+    for (let row = 0; row < 8; row++) {
+      for (let col = 0; col < 8; col++) {
+        const key = row + "," + col;
+        const value = board[row] ? board[row][col] : null;
+        const cell = document.createElement("button");
+        cell.type = "button";
+        cell.className = "cell" + (value ? "" : " empty") +
+          (zones.has(key) ? " zone" : "");
+        cell.dataset.row = String(row);
+        cell.dataset.col = String(col);
+        cell.setAttribute("aria-label", "Row " + (row + 1) + ", column " + (col + 1));
+        if (value) {
+          const block = document.createElement("span");
+          block.className = "block";
+          block.style.setProperty("--block", value);
+          cell.appendChild(block);
+        }
+        if (gems.has(key)) {
+          const gem = document.createElement("span");
+          gem.className = "gem";
+          gem.textContent = "◆";
+          cell.appendChild(gem);
+        }
+
+        const broken = breakMap.get(key);
+        if (broken) {
+          const fragment = document.createElement("span");
+          fragment.className = "break-fragment";
+          fragment.style.setProperty("--block", broken.color);
+          cell.appendChild(fragment);
+          for (const letter of ["a", "b", "c"]) {
+            const spark = document.createElement("i");
+            spark.className = "spark " + letter;
+            cell.appendChild(spark);
+          }
+        }
+
+        cell.addEventListener("pointerenter", () => {
+          const index = draggingPiece !== null ? draggingPiece : renderArgs.selected;
+          if (index !== null && index !== undefined) showPreview(row, col, index);
+        });
+        cell.addEventListener("click", () => {
+          clearPreview();
+          send({action:"place", row:row, col:col});
+        });
+        cell.addEventListener("dragover", event => {
+          event.preventDefault();
+          const index = draggingPiece !== null ? draggingPiece : renderArgs.selected;
+          if (index !== null && index !== undefined) showPreview(row, col, index);
+        });
+        cell.addEventListener("drop", event => {
+          event.preventDefault();
+          const piece = Number(event.dataTransfer.getData("text/plain"));
+          if (Number.isInteger(piece)) {
+            clearPreview();
+            send({action:"drop", piece:piece, row:row, col:col});
+          }
+        });
+        rootBoard.appendChild(cell);
+      }
+    }
+
+    const height = 790;
+    window.parent.postMessage({
+      isStreamlitMessage:true,
+      type:"streamlit:setFrameHeight",
+      height:height
+    }, "*");
+  }
+
+  window.addEventListener("message", event => {
+    if (event.data && event.data.type === "streamlit:render") {
+      render(event.data.args || {});
+    }
+  });
+
+  window.parent.postMessage({
+    isStreamlitMessage:true,
+    type:"streamlit:componentReady",
+    apiVersion:1
+  }, "*");
+})();
+</script>
+</body>
+</html>
+
